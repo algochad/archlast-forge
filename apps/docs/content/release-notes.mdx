@@ -4,6 +4,14 @@ What each release changed, newest first. **Unreleased** is on the `staging` bran
 
 ## Unreleased
 
+### Added
+
+- **File watching can poll on 9p mounts.** Set `ARCHLAST_WATCH_POLL=1` for `archlast-forge dev` when filesystem events do not reach the engine. See [the CLI guide](cli.html#dev).
+
+### Fixed
+
+- **The distroless image bundles `libgcc_s` for the native engine.** The build resolves the library and copies it to `/lib/libgcc_s.so.1`. See [server configuration](configuration.html#server).
+
 ## 0.24.0
 
 Public HTTPS tunnels and HTTP routing, response handling and streaming fixes for Forge.

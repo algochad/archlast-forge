@@ -1,6 +1,6 @@
 import { startServer, type AppHost, type RunningServer } from "@archlast/forge-runtime/server";
-import { watch } from "node:fs";
-import { basename } from "node:path";
+import { readdirSync, statSync, watch } from "node:fs";
+import { basename, join } from "node:path";
 import { fail, loadApiDocs, loadDashboard } from "./common";
 
 export interface ServeOptions {
@@ -45,6 +45,7 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
     return restarting;
   }
   current = await start().catch((e) => fail(e.message));
+  let stopWatching = () => {};
   const server: RunningServer = {
     get url() {
       return current.url;
@@ -56,7 +57,10 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
       return current.runtime;
     },
     reload: () => current.reload(),
-    stop: (o) => current.stop(o),
+    stop: async (o) => {
+      stopWatching();
+      await current.stop(o);
+    },
   };
   let stopping = false;
   const stop = async (signal: string) => {
@@ -98,16 +102,53 @@ export async function serve(opts: ServeOptions): Promise<RunningServer> {
         console.error(`✗ ${(e as Error).message}`);
       }
     };
-    watch(opts.watchDir, { recursive: true }, (_event, file) => {
-      if (!file || /(^|\/)(node_modules|\.|data\/)/.test(file)) return;
-      if (!/\.(ts|js)$/.test(file) && !["package.json", "bun.lock"].includes(basename(file))) return;
+    const tracked = (file: string) =>
+      !/(^|\/)(node_modules|\.|data\/)/.test(file) && (/\.(ts|js)$/.test(file) || ["package.json", "bun.lock"].includes(basename(file)));
+    const queue = (file: string) => {
       changed.add(file);
       clearTimeout(timer);
       timer = setTimeout(() => {
         running = running.then(apply);
         opts.onReloading?.(running);
       }, 150);
-    });
+    };
+    const root = opts.watchDir;
+    if (opts.env.ARCHLAST_WATCH_POLL === "1") {
+      // 9p makes host edits visible to stat but does not emit guest inotify events.
+      function snapshot() {
+        const versions = new Map<string, string>();
+        function scan(relative: string) {
+          for (const entry of readdirSync(join(root, relative), { withFileTypes: true })) {
+            const file = relative ? `${relative}/${entry.name}` : entry.name;
+            if (entry.isDirectory() && !entry.name.startsWith(".") && !["node_modules", "data"].includes(entry.name)) {
+              scan(file);
+            } else if (tracked(file)) {
+              const info = statSync(join(root, file), { throwIfNoEntry: false });
+              // shortcut: same-size edits with restored timestamps can be missed; hash files if a supported mount exhibits that.
+              if (info?.isFile()) versions.set(file, `${info.mtimeMs}:${info.ctimeMs}:${info.size}`);
+            }
+          }
+        }
+        scan("");
+        return versions;
+      }
+      let previous = snapshot();
+      const poller = setInterval(() => {
+        try {
+          const next = snapshot();
+          for (const [file, version] of next) if (version !== previous.get(file)) queue(file);
+          for (const file of previous.keys()) if (!next.has(file)) queue(file);
+          previous = next;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error(`✗ ${(error as Error).message}`);
+        }
+      }, 750);
+      poller.unref();
+      stopWatching = () => clearInterval(poller);
+    } else {
+      const watcher = watch(root, { recursive: true }, (_event, file) => { if (file && tracked(file)) queue(file); });
+      stopWatching = () => watcher.close();
+    }
   }
   return server;
 }

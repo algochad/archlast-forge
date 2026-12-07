@@ -24,6 +24,7 @@ COPY packages/tuyere/Cargo.toml packages/tuyere/Cargo.lock ./
 COPY packages/tuyere/crates crates
 RUN cargo build --release --locked -p tuyere-napi \
   && mkdir native && cp target/release/libtuyere_napi.so native/tuyere.node \
+  && cp -L "$(gcc -print-file-name=libgcc_s.so.1)" native/libgcc_s.so.1 \
   && ldd native/tuyere.node
 
 # The native database layer (packages/db: DB_ENGINE=native, Rust and a bundled SQLite). Built the same way and for the same reason.
@@ -59,7 +60,7 @@ COPY --from=native /serve/native packages/tuyere/native
 # The native database layer: the library built above, where the runtime looks for it (used when DB_ENGINE=native).
 COPY --from=native-db /db/native packages/db/native
 # The one library the native engine needs that distroless does not have (Rust's unwinder).
-COPY --from=native /lib/x86_64-linux-gnu/libgcc_s.so.1 /lib/x86_64-linux-gnu/libgcc_s.so.1
+COPY --from=native /serve/native/libgcc_s.so.1 /lib/libgcc_s.so.1
 # The user the engine runs as (below): distroless has no `bun` user, so it is added here, uid 1000 like the slim image's, with a home
 # for bun's install cache (`engine prepare` and the dev engine run `bun install`). It owns /app and /data; /engine stays root's.
 RUN ["/bin/sh", "-c", "echo 'bun:x:1000:1000:bun:/home/bun:/bin/sh' >> /etc/passwd && echo 'bun:x:1000:' >> /etc/group && mkdir -p /home/bun /app/forge/node_modules /data && chown -R 1000:1000 /home/bun /app /data"]

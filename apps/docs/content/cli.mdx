@@ -331,6 +331,7 @@ Troubleshooting `dev`:
 | Message | What to do |
 |---|---|
 | `Failed to start server. Is port 3000 in use?` | pass `--port`, or stop what holds the port |
+| Changes in `forge/` do not trigger reload on a 9p mount | run `ARCHLAST_WATCH_POLL=1 archlast-forge dev`; the engine polls watched files every 750 ms |
 | `Engine image ghcr.io/…:0.24.0 isn't available. Set ARCHLAST_ENGINE_IMAGE to one you can pull or build.` | check network access to GHCR; or build locally with `engine build` in a checkout |
 | `bun install failed in … Fix forge/package.json; native packages may need "trustedDependencies".` | fix the dependency; list packages that need install scripts under `trustedDependencies` |
 | `Frontend code must import only forge/_generated: …` | see [codegen](#codegen) |
