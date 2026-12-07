@@ -318,11 +318,11 @@ test("the command itself runs end to end (the entry point, not just its parts)",
   expect(await new Response(help.stdout).text()).toContain("--mode <framework|backend>");
 });
 
-test("the next steps say where to deploy: the project's root, or each app of a monorepo, which has no stack at its root", () => {
+test("the next steps say where to deploy: the project or workspace root", () => {
   const base = { dir: "shop", mode: "framework" as const, services: [], install: true, git: false };
   expect(nextSteps(base, true)).toContain("To deploy: bun run up   (builds the image");
   const services = nextSteps({ ...base, monorepo: { microservices: ["orders"], transport: "forge-rpc" } }, true);
-  expect(services).toContain("(cd apps/orders && bun run up)\n  (cd apps/web && bun run up)");
+  expect(services).toContain("To deploy from the workspace root: docker compose up -d --build (or bun run up)");
   expect(services).not.toContain("To deploy: bun run up   ");
-  expect(nextSteps({ ...base, mode: "backend", monorepo: { microservices: [], transport: "forge-rpc" } }, true)).toContain("To deploy: cd apps/api && bun run up");
+  expect(nextSteps({ ...base, mode: "backend", monorepo: { microservices: [], transport: "forge-rpc" } }, true)).toContain("To deploy from the workspace root: docker compose up");
 });

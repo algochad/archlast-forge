@@ -215,11 +215,23 @@ curl -X POST localhost:3000/http/orders/hello -H 'content-type: application/json
 | `redis` | the Redis at `MICROSERVICES_REDIS_URL` (default `redis://127.0.0.1:6379`) | the same URL | a Redis server; `ioredis` (added to each backend's `forge/package.json`) |
 | `nats` | the NATS server at `MICROSERVICES_NATS_URL` (default `nats://127.0.0.1:4222`) | the same URL | a NATS server; `nats` (added to each backend) |
 
-A service listens in the first function runtime process of its server, so a message is handled once per server. Deployed, every app is its own stack, and [Deploying](#deploying) puts the stacks on one network with the callers' addresses; for Redis or NATS, every app also needs `MICROSERVICES_REDIS_URL` or `MICROSERVICES_NATS_URL` pointing at the same broker.
+A service listens in the first function runtime process of its server, so a message is handled once per server. [Deploying](#deploying) puts the apps on one network with the callers' addresses; for Redis or NATS, every app also needs `MICROSERVICES_REDIS_URL` or `MICROSERVICES_NATS_URL` pointing at the same broker.
 
 ## Deploying
 
-Each app has its own stack, and `bun run up` (`archlast-forge up`) in its folder builds its image and starts it. Nothing runs at the monorepo's root:
+From the workspace root, start the main app and its microservices with Docker Compose 2.20 or later:
+
+```bash
+docker compose up -d --build
+docker compose logs -f
+docker compose down
+```
+
+Use `bun run up` (or `archlast-forge up`) to build, start and wait for the workspace stack. The root also supports `archlast-forge status`, `logs` and `down`. The root `compose.yaml` includes each selected app's stack and override, with paths relative to that app and variables from its own `.env`. Restore the app `.env` files when moving a deployment to another machine. On a fresh checkout, root `up` generates missing files and shares the existing RPC and dashboard secrets with the new files. Set any deployment-specific domains, public ports and broker URLs in each app's `.env`.
+
+The workspace deployment has its own Docker project and volumes. Stop the independent stacks before starting the workspace stack so it can use their ports and network aliases. Keep using the per-app stacks to work with volumes from an existing independent deployment, or migrate that data before switching. Apps added with `add app` use their own stacks. A workspace with older service Compose files that use the same resource keys remains deployable per app. To edit a generated root `compose.yaml` by hand, remove its first line so `workspace sync` leaves it alone.
+
+Each app also has its own stack. Generated microservices use Compose names such as `orders-app` for logs and other service-specific commands. Run `bun run up` in its folder to build and start it independently:
 
 ```bash
 (cd apps/orders && bun run up)

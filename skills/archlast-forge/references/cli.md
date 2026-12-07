@@ -18,7 +18,7 @@ For what the generated files are see [scaffolding.md](scaffolding.md); for choos
 | `upgrade`                                                                               | the forge folder; with no `--dir` it finds the monorepo above the cwd | a project, or a monorepo root or app                                                 |
 | `init`                                                                                  | not used: the folder is the positional argument                       | anywhere                                                                             |
 
-At a monorepo root (`archlast-forge.workspace.json`) `stack` and `monorepo` explain this; `dev`, `codegen`, `up` and the rest fail with `No schema.ts`. Run them in an app.
+At a monorepo root (`archlast-forge.workspace.json`), `up`, `down`, `logs` and `status` use the root `compose.yaml` when present. Run per-app commands such as `codegen`, `build` and `stack` in an app.
 
 **Global options** (parsed for every command except `init`; an option a command doesn't use is ignored, an unknown one is an error):
 
@@ -485,7 +485,7 @@ When the target is production, state which server (`--port`, container, `DATABAS
 1. **Running `dev`, `start --no-docker` or `logs` in the foreground** of a shell you must keep using. They never exit. Background them, poll `/health`, stop them.
 2. **`init` without a folder, or expecting prompts.** No terminal means no questions: pass `dir`, `--mode`, `--services`, etc., or `--yes`. `--yes` does not install or `git init`; add `--install`/`--git` or run `bun install` yourself.
 3. **`archlast-forge --yes init x`.** `init` must be argument 1. Also `--install`/`--git` are `init`-only.
-4. **Running project commands at a monorepo root.** `dev`, `codegen`, `up`, `build` need an app: `cd apps/<app>` or `--dir apps/<app>/forge`. Only `add`, `remove`, `workspace`, `upgrade`, `monorepo` (refuses) and `stack` (explains) understand the root.
+4. **Running per-app commands at a monorepo root.** For `codegen`, `build` and `stack`, use `cd apps/<app>` or `--dir apps/<app>/forge`. `up`, `down`, `logs` and `status` also work at a root with a workspace Compose file.
 5. **`monorepo` or `remove` without `--yes` in a non-TTY** exits 1 and changes nothing; with `--yes` they act at once. Dry-run first, confirm with the user, check `git status`.
 6. **Full-stack `dev` with Docker missing** and services in `archlast-forge.json`: use `ARCHLAST_NO_DOCKER=1` or `--no-docker` (SQLite). In an agent sandbox that is the normal case.
 7. **Data command hits the wrong target.** With a Docker stack up it goes to the container even when you meant the local dev DB; `--no-docker` targets a local server (`--port`) or the local `forge/data/app.db`. With nothing listening it silently opens the local SQLite file.
