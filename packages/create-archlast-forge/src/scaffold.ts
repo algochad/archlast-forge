@@ -28,10 +28,12 @@ export interface ScaffoldOptions {
   version?: string;
   /** The project's name (package.json, compose.yaml's project and image). Defaults to the folder's: a monorepo's apps pass `<monorepo>-<app>`, so two monorepos' stacks never share one. */
   name?: string;
+  /** Compose resource namespace and published HTTP port for a workspace microservice. */
+  workspaceService?: { name: string; port: number };
 }
 
 /** Writes a new project into `dir` (which may exist but must be empty) and returns its absolute path. */
-export function scaffold({ dir, mode, services, shadcn, version = VERSION, name: given }: ScaffoldOptions): string {
+export function scaffold({ dir, mode, services, shadcn, version = VERSION, name: given, workspaceService }: ScaffoldOptions): string {
   const target = resolve(dir);
   if (existsSync(target) && readdirSync(target).length) throw new Error(`${target} isn't empty`);
   if (shadcn && mode !== "framework") throw new Error("shadcn/ui is for full-stack apps: use --mode framework");
@@ -57,10 +59,10 @@ export function scaffold({ dir, mode, services, shadcn, version = VERSION, name:
   write("archlast-forge.json", JSON.stringify({ mode, services }, null, 2) + "\n");
   write("Dockerfile", renderDockerfile(version));
   write(".dockerignore", DOCKERIGNORE);
-  write("compose.yaml", renderCompose({ name, services, version }));
-  write(".env.example", renderEnv(services));
-  write(".env", renderEnv(services, generateSecrets()), true);
-  if (services.includes("caddy")) write("Caddyfile", renderCaddyfile(services));
+  write("compose.yaml", renderCompose({ name, services, version, namespace: workspaceService?.name }));
+  write(".env.example", renderEnv(services, undefined, workspaceService?.port));
+  write(".env", renderEnv(services, generateSecrets(), workspaceService?.port), true);
+  if (services.includes("caddy")) write("Caddyfile", renderCaddyfile(services, workspaceService?.name));
   addPrettier(target);
   format(target);
   return target;

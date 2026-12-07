@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { nameOf } from "create-archlast-forge/options";
 import { formatText, VERSION } from "create-archlast-forge/scaffold";
-import { generateSecrets, parseProjectConfig, renderCaddyfile, renderCompose, renderEnv, SERVICES, type StackService } from "create-archlast-forge/stack";
+import { generateSecrets, parseProjectConfig, renderCaddyfile, renderCompose, renderEnv, SERVICES, stackNamespace, type StackService } from "create-archlast-forge/stack";
 
 export interface StackChange {
   services: StackService[];
@@ -36,11 +36,13 @@ export function changeStack(root: string, o: { add?: StackService[]; remove?: St
   // compose.yaml: the old services' version of it, formatted as the scaffold's was, tells whether it is still the generated one.
   const composeFile = join(root, "compose.yaml");
   const compose = read(composeFile);
+  const namespace = compose === undefined ? undefined : stackNamespace(compose);
+  const port = Number(/^PORT=(\d+)$/m.exec(read(join(root, ".env.example")) ?? "")?.[1]) || 3000;
   if (compose !== undefined) {
     const name = /^name: (\S+)$/m.exec(compose)?.[1] ?? nameOf(root);
     const version = /archlast-forge-engine:([0-9][^\s}"]*)/.exec(compose)?.[1] ?? VERSION;
-    const was = formatText(root, "compose.yaml", renderCompose({ name, services: config.services, version }));
-    const now = formatText(root, "compose.yaml", renderCompose({ name, services, version }));
+    const was = formatText(root, "compose.yaml", renderCompose({ name, services: config.services, version, namespace }));
+    const now = formatText(root, "compose.yaml", renderCompose({ name, services, version, namespace }));
     // Also the version before it passed OTEL_SERVICE_NAME and REDIS_PREFIX on: an unedited older file is still the generated one.
     const older = was.split("\n").filter((l) => !/^\s+(OTEL_SERVICE_NAME|REDIS_PREFIX): /.test(l)).join("\n");
     if (compose === was || compose === older) (writeFileSync(composeFile, now), summary.push("compose.yaml: written for the new services"));
@@ -53,22 +55,22 @@ export function changeStack(root: string, o: { add?: StackService[]; remove?: St
   const envFile = join(root, ".env");
   const have = read(envFile);
   if (have !== undefined) {
-    const wanted = renderEnv(services, generateSecrets())
+    const wanted = renderEnv(services, generateSecrets(), port)
       .split("\n")
       .filter((l) => /^[A-Z][A-Z0-9_]*=/.test(l) && !new RegExp(`^${l.slice(0, l.indexOf("="))}=`, "m").test(have));
     if (wanted.length)
       (appendFileSync(envFile, `\n# Added by \`archlast-forge stack\`\n${wanted.join("\n")}\n`), summary.push(`.env: ${wanted.map((l) => l.slice(0, l.indexOf("="))).join(", ")} added`));
   }
   const example = join(root, ".env.example");
-  if (read(example) === renderEnv(config.services)) writeFileSync(example, renderEnv(services));
+  if (read(example) === renderEnv(config.services, undefined, port)) writeFileSync(example, renderEnv(services, undefined, port));
 
   // The Caddyfile: written when Caddy is added, and again when what it proxies (S3) changes, if it is still the generated one.
   const caddyFile = join(root, "Caddyfile");
   const caddy = read(caddyFile);
   if (services.includes("caddy")) {
-    if (caddy === undefined) (writeFileSync(caddyFile, renderCaddyfile(services)), summary.push("Caddyfile: written"));
-    else if (caddy === renderCaddyfile(config.services)) writeFileSync(caddyFile, renderCaddyfile(services));
-  } else if (caddy !== undefined && caddy === renderCaddyfile(config.services)) (rmSync(caddyFile), summary.push("Caddyfile: deleted"));
+    if (caddy === undefined) (writeFileSync(caddyFile, renderCaddyfile(services, namespace)), summary.push("Caddyfile: written"));
+    else if (caddy === renderCaddyfile(config.services, namespace)) writeFileSync(caddyFile, renderCaddyfile(services, namespace));
+  } else if (caddy !== undefined && caddy === renderCaddyfile(config.services, namespace)) (rmSync(caddyFile), summary.push("Caddyfile: deleted"));
 
   writeFileSync(configFile, JSON.stringify({ ...config, services }, null, /^[ \t]+(?=")/m.exec(configText)?.[0] ?? 2) + "\n");
   summary.unshift(`archlast-forge.json: ${services.join(", ") || "no services"}`);

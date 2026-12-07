@@ -4,6 +4,8 @@
 //   bun scripts/pack.ts && bun scripts/e2e-docker.ts [plain|framework|backend|nest|monorepo|caddy]
 //   bun scripts/e2e-docker.ts nest --no-docker   (the NestJS checks on SQLite, served by `start --no-docker`, where there is no Docker)
 // Needs Docker and the engine image (`bun packages/cli/src/index.ts engine build`).
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { call, check, createMonorepo, createProject, json, sh, signUp, type MonorepoApp } from "./lib/e2e";
 
 /** A full-stack app with `--services none`, so SQLite on a volume. */
@@ -288,35 +290,48 @@ const c = ClientProxyFactory.create({ transport: Transport.TCP, options: { host:
   }
 }
 
-/** A monorepo, built and started as its README says: `up` in each app, whose stacks find each other on the monorepo's Docker network. */
+/** The workspace deployment builds and runs the main app and its microservices as one Compose project. */
 async function monorepo() {
-  console.log("\nMonorepo: a full-stack app on PostgreSQL calling a service over Forge RPC, each in its own stack");
-  const m = createMonorepo("e2e-shop", "framework", ["postgres"], ["orders"], { web: 3105, orders: 3106 });
+  console.log("\nMonorepo: a full-stack app on PostgreSQL calling a service over Forge RPC, from the root Compose stack");
+  const m = createMonorepo("e2e-shop", "framework", ["postgres"], ["orders", "billing"], { web: 3105, orders: 3106, billing: 3107 });
   const { web, orders } = m.apps as Record<"web" | "orders", MonorepoApp>;
   try {
     const build = orders.cli("build", "--tag", "e2e-shop-orders:latest");
     check("`build` installs forge/'s dependencies on a fresh clone and builds the service", build.ok, build.err || build.out);
-    for (const [name, app] of [["orders", orders], ["web", web]] as const) {
-      const up = app.cli("up");
-      check(`\`archlast-forge up\` in apps/${name} starts its stack`, up.ok, up.err || up.out);
-    }
+    // A fresh checkout can be missing app .env files. The root CLI fills in the missing one without rotating the other apps' keys.
+    rmSync(join(m.apps.billing!.dir, ".env"));
+    const up = sh(["bun", "run", "up"], m.root);
+    check("`bun run up` starts the root stack and supplies the missing .env", up.ok, up.err || up.out);
+    const status = sh(["bunx", "archlast-forge", "status"], m.root);
+    check("the root CLI lists all stacks", status.ok && ["app", "orders-app", "billing-app", "postgres"].every((name) => status.out.includes(name)), status.err);
+    const billing = await call(web.base, "billing:hello", { from: "web" });
+    check("the service with the regenerated .env uses the workspace RPC token", billing.result?.service === "billing", billing);
     const hello = await fetch(`${web.base}/http/orders/hello`, { method: "POST", headers: { "content-type": "application/json", origin: web.base }, body: JSON.stringify({ from: "web" }) }).then(json);
-    check("the main app's controller calls the service across the stacks", hello.service === "orders" && hello.calls === 1, hello);
+    check("the main app's controller calls the service on the workspace network", hello.service === "orders" && hello.calls === 1, hello);
     const action = await call(web.base, "orders:hello", { from: "an action" });
     check("and so does its action, through the same class", action.result?.calls === 2, action);
     const admin = (path: string) => fetch(`${web.base}/_admin/${path}`, { headers: { "x-admin-key": web.env("ADMIN_KEY")! } }).then(json);
     const listed = await admin("microservices");
-    check("the main app's dashboard lists the service at its address on the network", JSON.stringify(listed.services) === JSON.stringify([{ name: "orders", url: "http://orders:3000" }]), listed);
+    check("the main app's dashboard lists the service at its address on the network", JSON.stringify(listed.services) === JSON.stringify([{ name: "orders", url: "http://orders:3000" }, { name: "billing", url: "http://billing:3000" }]), listed);
     const server = await admin("server?target=orders");
     check("and reaches its admin API, where the service reports to the main app", server.dashboardUrl === "http://web:3000" && server.telemetry === false, server);
     // From inside the main app's container, with the engine's own Bun (the image has no curl, and its shell tools vary by base).
-    const container = sh(["docker", "compose", "ps", "-q", "app"], web.dir).out;
+    const container = sh(["docker", "compose", "ps", "-q", "app"], m.root).out;
     const probe = `const r = await fetch("http://orders:4001/orders.hello?batch=1", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); console.log(r.status)`;
     const refused = sh(["docker", "exec", container, "bun", "-e", probe], web.dir);
     check("the service refuses a call without the token", refused.out === "401", refused.out || refused.err);
+    const down = sh(["bun", "run", "down"], m.root);
+    check("`bun run down` stops the workspace stack", down.ok && !sh(["docker", "compose", "ps", "-q"], m.root).out, down.err);
   } finally {
-    for (const app of [web, orders]) app.cli("down", "--volumes");
-    sh(["docker", "network", "rm", "e2e-shop-apps"], m.root);
+    sh(["docker", "compose", "down", "--volumes"], m.root);
+  }
+
+  try {
+    const up = orders.cli("up");
+    check("a service still deploys on its own", up.ok, up.err || up.out);
+    check("the independently deployed service answers", (await fetch(`${orders.base}/ready`)).ok);
+  } finally {
+    orders.cli("down", "--volumes");
   }
 }
 

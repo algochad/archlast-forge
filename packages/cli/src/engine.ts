@@ -103,6 +103,7 @@ export async function prepare() {
   sync();
   installDeps();
   if (loadProjectConfig(SRC)?.mode === "framework") await prepareApp();
+  else await generate(APP); // Backends can import _generated too, including scaffolded Forge RPC services.
 }
 
 /**

@@ -192,6 +192,8 @@ test("the apps' stacks find each other in Docker: compose.override.yaml puts the
   expect(override("orders")).toContain("aliases: [orders]");
   expect(read(root, "apps", "web", ".env")).toContain("MICROSERVICES=orders=http://localhost:3001"); // development keeps its own
   expect(read(root, "README.md")).toContain("(cd apps/orders && bun run up)");
+  expect(read(root, "README.md")).toContain("docker compose up -d --build");
+  expect(read(root, "compose.yaml")).toContain("apps/orders/compose.override.yaml");
   expect(prettierCheck(root, "apps/web/compose.override.yaml", "apps/orders/compose.override.yaml")).toBe(0);
 
   // Docker Compose takes the merged files: the network, the alias and the variables, with .env's values filled in.
@@ -214,20 +216,47 @@ test("the apps' stacks find each other in Docker: compose.override.yaml puts the
   expect(override("web")).toContain('MICROSERVICES: "orders=http://orders:3000,billing=http://billing:3000"');
   expect(override("web")).toContain('BILLING_RPC_URL: "${BILLING_RPC_URL:-http://billing:4002}"');
   expect(override("billing")).toContain("aliases: [billing]");
+  expect(read(root, "compose.yaml")).toContain("apps/billing/compose.yaml");
   addApp(root, "admin", { mode: "backend" });
   expect(override("admin")).toContain("aliases: [admin]"); // another app can call the services too
+  expect(read(root, "compose.yaml")).not.toContain("apps/admin");
+  changeStack(join(root, "apps", "orders"), { add: ["postgres"] });
+  if (Bun.spawnSync(["docker", "compose", "version"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0) {
+    const config = Bun.spawnSync(["docker", "compose", "config", "--format", "json"], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    expect(config.stderr.toString()).toBe("");
+    const { services, networks, volumes } = JSON.parse(config.stdout.toString());
+    expect(Object.keys(services).sort()).toEqual(["app", "billing-app", "orders-app", "orders-postgres", "postgres"]);
+    expect(services.app.build.context).toBe(join(root, "apps", "web"));
+    expect(services["orders-app"].build.context).toBe(join(root, "apps", "orders"));
+    expect(services["orders-app"].ports[0].published).toBe("3001");
+    expect(services["orders-app"].environment.DATABASE_URL).toEndWith("@orders-postgres:5432/forge");
+    expect(Object.keys(services["orders-postgres"].networks)).toEqual(["orders-private"]);
+    expect(services["billing-app"].ports[0].published).toBe("3002");
+    expect(services.app.environment.FORGE_RPC_TOKEN === services["orders-app"].environment.FORGE_RPC_TOKEN).toBe(true);
+    expect(services.app.environment.ADMIN_KEY === services["orders-app"].environment.ADMIN_KEY).toBe(false);
+    expect(services["billing-app"].networks.apps.aliases).toEqual(["billing"]);
+    expect(networks.apps.name).toBe("stacks-apps");
+    expect(volumes["orders-app-data"].name).not.toBe(volumes["billing-app-data"].name);
+  }
 
   // A file of yours (no header line) is left alone, and you are told.
-  writeFileSync(join(root, "apps", "orders", "compose.override.yaml"), "services:\n  app:\n    environment:\n      MINE: \"1\"\n");
+  writeFileSync(join(root, "apps", "orders", "compose.override.yaml"), "services:\n  orders-app:\n    environment:\n      MINE: \"1\"\n");
   const removed = removeApp(root, "billing");
   expect(override("orders")).toContain("MINE");
   expect(removed.notes.join("\n")).toContain("apps/orders/compose.override.yaml is yours");
   expect(override("web")).not.toContain("billing");
   expect(has("billing")).toBe(false);
+  expect(read(root, "compose.yaml")).not.toContain("apps/billing");
 
   removeApp(root, "orders"); // no services: nothing to connect, so the files that are ours go
   expect(has("web")).toBe(false);
   expect(has("admin")).toBe(false);
+  expect(read(root, "compose.yaml")).toContain("apps/web/compose.yaml");
+  expect(read(root, "compose.yaml")).not.toContain("compose.override.yaml");
+
+  writeFileSync(join(root, "compose.yaml"), "# custom root stack\n");
+  syncWorkspace(root);
+  expect(read(root, "compose.yaml")).toBe("# custom root stack\n");
 });
 
 test("TCP and Redis stacks: the callers get the service's host and port, and a shared broker is required", () => {

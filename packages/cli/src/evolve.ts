@@ -217,6 +217,7 @@ export function syncWorkspace(dir: string): Change {
   }
   writeBarrel(c);
   writeShared(c);
+  ensureToken(c);
   ensureDashboard(c);
   ensureStacks(c);
   summary.push(
@@ -267,6 +268,7 @@ export function convertToMonorepo(o: ConvertOptions): Change & { moves: string[]
   const summary = [
     `${moves.length} files and folders move to apps/${main}: ${moves.join(", ")}`,
     "package.json, turbo.json, README.md, .gitignore and archlast-forge.workspace.json: the monorepo's, at the root",
+    ...(existsSync(join(root, "compose.yaml")) ? ["compose.yaml: the workspace deployment, at the root"] : []),
     "packages/api: the main app's typed API",
     ...services.map((svc) => `apps/${svc}: the ${svc} service`),
     ...(o.mobile ? [`apps/mobile: an Expo app, a client of apps/${main}`] : []),

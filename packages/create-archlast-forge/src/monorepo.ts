@@ -8,7 +8,7 @@ import { addDesktop, type DesktopMode } from "./desktop";
 import { nameOf } from "./options";
 import { addPrettier, format, isFormatted, scaffold, VERSION } from "./scaffold";
 import type { BaseColor } from "./shadcn";
-import type { Mode, StackService } from "./stack";
+import { stackNamespace, stackResource, type Mode, type StackService } from "./stack";
 import { appPackage, backendsOf, camel, checkAppName, dependenciesOf, env, isMonorepo, modeOf, packageOf, pascal, servicesOf, validateWorkspace, TRANSPORT_LABEL, TRANSPORTS, WORKSPACE_FILE, writeWorkspace, type Transport, type Workspace } from "./workspace";
 
 export { isMonorepo, TRANSPORT_LABEL, TRANSPORTS, type Transport };
@@ -88,7 +88,7 @@ const forgeRel = (app: string) => `apps/${app}/forge`;
 export function writeService(c: Ctx, svc: string) {
   const { root, name, version, ws } = c;
   const { port, rpcPort = 4001 } = ws.apps[svc]!;
-  scaffold({ dir: join(root, "apps", svc), mode: "backend", services: [], version, name: `${name}-${svc}` });
+  scaffold({ dir: join(root, "apps", svc), mode: "backend", services: [], version, name: `${name}-${svc}`, workspaceService: { name: svc, port } });
   // Each runs on its own port in development (the main app keeps 3000), on this machine, so the transports' ports are reachable.
   patchJson(join(root, "apps", svc, "package.json"), (pkg) => {
     pkg.name = packageOf(name, svc);
@@ -354,7 +354,7 @@ export function ensureAppNames(c: Ctx) {
  * lists the services (MICROSERVICES) so their data, schema and functions open on it too. The addresses are the development ones (each app on
  * this machine, on its port); production sets its own.
  */
-export function ensureDashboard(c: Ctx) {
+export function ensureDashboard(c: Ctx, opts: { preserveAddresses?: boolean } = {}) {
   ensureAppNames(c);
   const services = servicesOf(c.ws).map(([name]) => name);
   const mainEnv = join(c.root, "apps", c.ws.main, ".env");
@@ -370,12 +370,41 @@ export function ensureDashboard(c: Ctx) {
     setEnv(file, "DASHBOARD_URL", `http://localhost:${mainPort}`, `Its telemetry goes to the main app (apps/${c.ws.main}), whose dashboard shows it; it serves none of its own`, true);
     listed.push(`${envValue(file, "OTEL_SERVICE_NAME") ?? svc}=http://localhost:${c.ws.apps[svc]!.port}`);
   }
-  setEnv(mainEnv, "MICROSERVICES", listed.join(","), "The services whose data, schema and telemetry this app's dashboard shows (name=address)");
+  setEnv(mainEnv, "MICROSERVICES", listed.join(","), "The services whose data, schema and telemetry this app's dashboard shows (name=address)", opts.preserveAddresses);
   for (const f of files) setEnv(f, "DASHBOARD_TOKEN", token, "The secret the main app and its services share for the dashboard", true);
 }
 
 const OVERRIDE = "compose.override.yaml";
 const OVERRIDE_HEADER = "# Written by archlast-forge for the monorepo";
+const ROOT_COMPOSE_HEADER = "# Written by archlast-forge for the workspace stack";
+
+function writeRootCompose(c: Ctx, apps: string[]) {
+  const file = join(c.root, "compose.yaml");
+  const existing = existsSync(file) ? readFileSync(file, "utf8") : undefined;
+  if (existing !== undefined && !existing.startsWith(ROOT_COMPOSE_HEADER)) return;
+
+  const canInclude = (app: string) => {
+    const stack = join(c.root, "apps", app, "compose.yaml");
+    return existsSync(stack) && (app === c.ws.main || stackNamespace(readFileSync(stack, "utf8")) === app);
+  };
+  // Keep legacy standalone service keys and volumes intact.
+  if (!apps.every(canInclude)) {
+    if (existing !== undefined) rmSync(file);
+    return;
+  }
+
+  const includes = apps.map((app) => {
+    const base = `apps/${app}`;
+    return existsSync(join(c.root, base, OVERRIDE))
+      ? `  - path:\n      - ${base}/compose.yaml\n      - ${base}/${OVERRIDE}`
+      : `  - ${base}/compose.yaml`;
+  });
+  put(c, "compose.yaml", `${ROOT_COMPOSE_HEADER}. Remove this line to manage this file yourself.\nname: ${c.name}_workspace\ninclude:\n${includes.join("\n")}\n`);
+}
+
+// Give a folder a distinct alias when it matches a container's automatic DNS name.
+const stackHost = (app: string, services: string[]) =>
+  app === "app" || services.some((svc) => app === stackResource("app", svc)) ? `${app}.forge` : app;
 
 /**
  * Each app's compose.override.yaml, which Docker Compose merges into its compose.yaml (and `archlast-forge up` passes too): every app of the
@@ -386,12 +415,17 @@ const OVERRIDE_HEADER = "# Written by archlast-forge for the monorepo";
 export function ensureStacks(c: Ctx) {
   const { ws } = c;
   const services = servicesOf(ws).map(([name]) => name);
+  const host = (app: string) => stackHost(app, services);
   const req = (key: string, why: string) => `\${${key}:?missing: ${why}}`;
   for (const app of backendsOf(ws)) {
     const dir = join(c.root, "apps", app);
     const file = join(dir, OVERRIDE);
     const ours = !existsSync(file) || readFileSync(file, "utf8").startsWith(OVERRIDE_HEADER);
-    if (!existsSync(join(dir, "compose.yaml"))) continue;
+    const composeFile = join(dir, "compose.yaml");
+    if (!existsSync(composeFile)) continue;
+    const namespace = stackNamespace(readFileSync(composeFile, "utf8"));
+    const engine = stackResource("app", namespace);
+    const localNetwork = namespace ? stackResource("private", namespace) : "default";
     if (!services.length) {
       if (existsSync(file) && ours) rmSync(file);
       continue;
@@ -408,12 +442,12 @@ export function ensureStacks(c: Ctx) {
     if (app === ws.main) {
       for (const svc of services) {
         const { rpcPort = 4001 } = ws.apps[svc]!;
-        if (ws.transport === "forge-rpc") vars.push([`${env(svc)}_RPC_URL`, `\${${env(svc)}_RPC_URL:-http://${svc}:${rpcPort}}`]);
-        if (ws.transport === "tcp") vars.push([`${env(svc)}_HOST`, `\${${env(svc)}_HOST:-${svc}}`], [`${env(svc)}_PORT`, `\${${env(svc)}_PORT:-${rpcPort}}`]);
+        if (ws.transport === "forge-rpc") vars.push([`${env(svc)}_RPC_URL`, `\${${env(svc)}_RPC_URL:-http://${host(svc)}:${rpcPort}}`]);
+        if (ws.transport === "tcp") vars.push([`${env(svc)}_HOST`, `\${${env(svc)}_HOST:-${host(svc)}}`], [`${env(svc)}_PORT`, `\${${env(svc)}_PORT:-${rpcPort}}`]);
       }
       const named = (svc: string) => envValue(join(c.root, "apps", svc, ".env"), "OTEL_SERVICE_NAME") ?? svc;
-      vars.push(["MICROSERVICES", services.map((svc) => `${named(svc)}=http://${svc}:3000`).join(",")]);
-    } else if (ws.apps[app]!.kind === "service") vars.push(["DASHBOARD_URL", `http://${ws.main}:3000`]);
+      vars.push(["MICROSERVICES", services.map((svc) => `${named(svc)}=http://${host(svc)}:3000`).join(",")]);
+    } else if (ws.apps[app]!.kind === "service") vars.push(["DASHBOARD_URL", `http://${host(ws.main)}:3000`]);
     put(
       c,
       `apps/${app}/${OVERRIDE}`,
@@ -422,13 +456,13 @@ export function ensureStacks(c: Ctx) {
 # the stacks reach each other on this machine as http://<app>:3000 and each service's transport port. The secrets come from .env; the
 # addresses are the ones on that network (.env keeps the development ones). Apps on separate machines: make the file yours and put theirs here.
 services:
-  app:
+  ${engine}:
     environment:
 ${vars.map(([k, v]) => `      ${k}: "${v}"`).join("\n")}
     networks:
-      default: {}
+      ${localNetwork}: {}
       apps:
-        aliases: [${app}]
+        aliases: [${host(app)}]
 
 networks:
   apps:
@@ -436,6 +470,7 @@ networks:
 `,
     );
   }
+  writeRootCompose(c, [ws.main, ...services]);
 }
 
 /** A backend main app has to run on this machine in development when it calls services, or its code can't reach their ports. */
@@ -667,7 +702,7 @@ export function writeRoot(c: Ctx) {
         type: "module",
         packageManager: "bun@1.4.4",
         workspaces: ["apps/*", "packages/*"],
-        scripts: { dev: "turbo run dev", build: "turbo run build", typecheck: "turbo run typecheck", upgrade: "archlast-forge upgrade", workspace: "archlast-forge workspace", format: "prettier --write ." },
+        scripts: { dev: "turbo run dev", build: "turbo run build", typecheck: "turbo run typecheck", upgrade: "archlast-forge upgrade", workspace: "archlast-forge workspace", up: "archlast-forge up", down: "archlast-forge down", logs: "archlast-forge logs", format: "prettier --write ." },
         devDependencies: { turbo: "^2.11.10", "@archlast/forge-cli": `^${c.version}` },
       },
       null,
@@ -753,6 +788,7 @@ function readmeBody(c: Ctx) {
   const main = ws.main;
   const transport = ws.transport;
   const services = servicesOf(ws).map(([n]) => n);
+  const firstServiceHost = services.length ? stackHost(services[0]!, services) : undefined;
   const ports = services.map((s) => {
     const a = ws.apps[s]!;
     return `| \`apps/${s}\` | a backend, and the \`${s}\` microservice | Printed by dev | ${transport === "forge-rpc" ? `Forge RPC ${a.rpcPort}` : transport === "tcp" ? `TCP ${a.rpcPort}` : transport === "redis" ? "Redis (MICROSERVICES_REDIS_URL)" : "NATS (MICROSERVICES_NATS_URL)"} |`;
@@ -799,17 +835,30 @@ ${transport === "forge-rpc" ? `\nForge RPC development runs on this machine. Edi
 
 The main app's dashboard (its URL is printed by dev) shows every service: their requests, traces, errors, logs, nodes and Nest classes beside the main app's, and, with a service picked at the top, its data, schema and functions. Each service sends its telemetry to the main app (\`DASHBOARD_URL\` and \`OTEL_SERVICE_NAME\` in its \`.env\`) and serves no dashboard of its own; the main app lists the services (\`MICROSERVICES\`), and they share \`DASHBOARD_TOKEN\`. Deployed, the addresses come from each app's \`compose.override.yaml\` (see Deploying).
 
+`
+    : ""
+}
 ## Deploying
 
-Each app has its own stack (\`compose.yaml\`, \`Dockerfile\`, \`.env\`), and \`bun run up\` in its folder builds the app's image and starts it:
+From this directory, start the main app and its microservices together with Docker Compose 2.20 or later:
+
+\`\`\`bash
+docker compose up -d --build  # or bun run up
+docker compose down          # or bun run down
+\`\`\`
+
+The root \`compose.yaml\` includes each stack with its own \`.env\` and build directory. On a fresh checkout, supply the app \`.env\` files or run \`bun run up\` to generate missing secrets. Set the main app's public URL in its \`.env\` for deployment. The root project has its own Docker volumes. Stop independent stacks before starting the root stack so its ports and network aliases are available.
+
+${services.length ? `Each app has its own stack (\`compose.yaml\`, \`Dockerfile\`, \`.env\`), and \`bun run up\` in its folder builds the app's image and starts it:
 
 \`\`\`bash
 ${[...services, main].map((s) => `(cd apps/${s} && bun run up)`).join("\n")}
 \`\`\`
 
-On one machine the stacks find each other. Each app's \`compose.override.yaml\`, which \`archlast-forge\` writes and Docker Compose merges into its \`compose.yaml\`, puts the app on the Docker network \`${name}-apps\` under its own name. It gives the app the addresses on that network (${transport === "forge-rpc" ? `\`${env(services[0]!)}_RPC_URL=http://${services[0]}:${ws.apps[services[0]!]!.rpcPort ?? 4001}\`, ` : transport === "tcp" ? `\`${env(services[0]!)}_HOST=${services[0]}\`, ` : ""}\`MICROSERVICES=${services[0]}=http://${services[0]}:3000\` on the main app, \`DASHBOARD_URL=http://${main}:3000\` on the services) and passes on the secrets they share from \`.env\`${transport === "redis" || transport === "nats" ? ` (and \`${transport === "redis" ? "MICROSERVICES_REDIS_URL" : "MICROSERVICES_NATS_URL"}\`, which you set in each \`.env\` to the server the apps share; \`up\` stops without it)` : ""}. \`.env\` keeps the development addresses. \`add\`, \`remove\` and \`workspace sync\` write the file again, and its values win over \`compose.yaml\`'s. To change them, delete its first line, which makes the file yours (it is then left alone). For apps on several machines, do that and put the addresses they reach each other at in it, and expose each service's transport port to its callers only; on another orchestrator, set the same variables there.
+On one machine the stacks find each other. Each app's \`compose.override.yaml\`, which \`archlast-forge\` writes and Docker Compose merges into its \`compose.yaml\`, puts the app on the Docker network \`${name}-apps\` under its own name. It gives the app the addresses on that network (${transport === "forge-rpc" ? `\`${env(services[0]!)}_RPC_URL=http://${firstServiceHost}:${ws.apps[services[0]!]!.rpcPort ?? 4001}\`, ` : transport === "tcp" ? `\`${env(services[0]!)}_HOST=${firstServiceHost}\`, ` : ""}\`MICROSERVICES=${services[0]}=http://${firstServiceHost}:3000\` on the main app, \`DASHBOARD_URL=http://${stackHost(main, services)}:3000\` on the services) and passes on the secrets they share from \`.env\`${transport === "redis" || transport === "nats" ? ` (and \`${transport === "redis" ? "MICROSERVICES_REDIS_URL" : "MICROSERVICES_NATS_URL"}\`, which you set in each \`.env\` to the server the apps share; \`up\` stops without it)` : ""}. \`.env\` keeps the development addresses. \`add\`, \`remove\` and \`workspace sync\` write the file again, and its values win over \`compose.yaml\`'s. To change them, delete its first line, which makes the file yours (it is then left alone). For apps on several machines, do that and put the addresses they reach each other at in it, and expose each service's transport port to its callers only; on another orchestrator, set the same variables there.
 `
-    : ""
+    : `To deploy the main app independently, run \`bun run up\` in \`apps/${main}\`.
+`
 }`;
 }
 

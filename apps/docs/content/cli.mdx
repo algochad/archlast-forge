@@ -387,7 +387,9 @@ Installs `forge/package.json`'s dependencies if they changed (as `up`, `codegen`
 archlast-forge up [--rebuild] [--dir <forge dir>]
 ```
 
-Builds the image and starts the stack in `compose.yaml`. In order:
+Builds the image and starts the stack in `compose.yaml`. From a Forge workspace root with a generated Compose file, it builds and starts the main app and its microservices together. It generates missing app `.env` files and waits for the stack. Use `down`, `logs` and `status` at the same root to manage it. See [Deploying a monorepo](monorepo.html#deploying).
+
+In a single app:
 
 1. Requires `archlast-forge.json`: otherwise `This folder has no archlast-forge.json. Create a project with `archlast-forge init`, or run a single image with `archlast-forge build` and `start --image`.` Requires Docker and `compose.yaml` (`No compose.yaml in …`).
 2. Installs dependencies, regenerates types, checks imports.

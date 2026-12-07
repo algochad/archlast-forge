@@ -4,6 +4,12 @@ What each release changed, newest first. **Unreleased** is on the `staging` bran
 
 ## Unreleased
 
+Deploy a Forge monorepo as one Docker Compose project.
+
+### Added
+
+- **Start the main app and its microservices from the workspace root.** Generated monorepos include a root `compose.yaml` that uses each app's Compose configuration and `.env`. Start it with `docker compose up -d --build` or `bun run up`. See [Deploying a monorepo](monorepo.html#deploying).
+
 ## 0.24.0
 
 Public HTTPS tunnels and HTTP routing, response handling and streaming fixes for Forge.

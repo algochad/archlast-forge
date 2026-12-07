@@ -162,13 +162,9 @@ export function nextSteps(a: Answers, installed: boolean): string {
     ...(a.monorepo?.mobile ? ["apps/mobile uses Expo. Run `bun run archlast-forge dev --mobile` from the workspace root for Android."] : []),
     ...(a.monorepo?.desktop ? ["apps/desktop uses Tauri. See its README for setup."] : []),
   ].join("\n");
-  const main = a.mode === "framework" ? "web" : "api";
-  // A monorepo has no stack at its root: each app has its own, and on one machine they find each other on the monorepo's Docker network.
-  const deploy = a.monorepo?.microservices.length
-    ? `To deploy: bun run up in each app (their stacks find each other on one Docker network):\n  ${[...a.monorepo.microservices, main].map((s) => `(cd apps/${s} && bun run up)`).join("\n  ")}`
-    : a.monorepo
-      ? `To deploy: cd apps/${main} && bun run up   (builds the image and starts the stack in its compose.yaml)`
-      : "To deploy: bun run up   (builds the image and starts the stack in compose.yaml)";
+  const deploy = a.monorepo
+    ? "To deploy from the workspace root: docker compose up -d --build (or bun run up). Requires Docker Compose 2.20 or later."
+    : "To deploy: bun run up   (builds the image and starts the stack in compose.yaml)";
   return `${lines.join("\n")}\n\n${where}\n\n${deploy}`;
 }
 

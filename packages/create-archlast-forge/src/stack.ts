@@ -63,7 +63,7 @@ export const generateSecrets = (): Secrets => ({
 });
 
 /** The compose file's `.env`. With no secrets it is `.env.example`: the same keys, empty. */
-export function renderEnv(services: StackService[], secrets?: Secrets): string {
+export function renderEnv(services: StackService[], secrets?: Secrets, port = 3000): string {
   const has = (s: StackService) => services.includes(s);
   const v = (k: keyof Secrets) => secrets?.[k] ?? "";
   const lines = [
@@ -77,7 +77,7 @@ export function renderEnv(services: StackService[], secrets?: Secrets): string {
     // DOMAIN comes first: Compose fills ${DOMAIN} only from lines above the one that uses it.
     ...(has("caddy")
       ? ["# Your domain; point its DNS (and s3.<domain>) at this machine.", "DOMAIN=localhost", "", "# The address people use to reach the app.", "BETTER_AUTH_URL=https://${DOMAIN}"]
-      : ["# The address people use to reach the app.", "BETTER_AUTH_URL=http://localhost:3000", "# Plain http is only for trying things out; remove this once BETTER_AUTH_URL is https.", "ALLOW_INSECURE_HTTP=1", "PORT=3000"]),
+      : ["# The address people use to reach the app.", `BETTER_AUTH_URL=http://localhost:${port}`, "# Plain http is only for trying things out; remove this once BETTER_AUTH_URL is https.", "ALLOW_INSECURE_HTTP=1", `PORT=${port}`]),
   ];
   if (has("postgres")) lines.push("", "POSTGRES_PASSWORD=" + v("POSTGRES_PASSWORD"));
   if (has("s3")) lines.push("", `S3_ACCESS_KEY=${v("S3_ACCESS_KEY")}`, `S3_SECRET_KEY=${v("S3_SECRET_KEY")}`, "# Where browsers upload to and download from.", has("caddy") ? "S3_PUBLIC_ENDPOINT=https://s3.${DOMAIN}" : "S3_PUBLIC_ENDPOINT=http://localhost:9000");
@@ -85,15 +85,15 @@ export function renderEnv(services: StackService[], secrets?: Secrets): string {
   return lines.join("\n") + "\n";
 }
 
-export function renderCaddyfile(services: StackService[]): string {
+export function renderCaddyfile(services: StackService[], namespace?: string): string {
   return `# HTTPS for the app${services.includes("s3") ? " and its file storage" : ""}. Caddy gets and renews certificates by itself once DOMAIN points here.
 {$DOMAIN:localhost} {
 	encode zstd gzip
-	reverse_proxy app:3000
+	reverse_proxy ${stackResource("app", namespace)}:3000
 }
 ${services.includes("s3") ? `
 s3.{$DOMAIN:localhost} {
-	reverse_proxy rustfs:9000
+	reverse_proxy ${stackResource("rustfs", namespace)}:9000
 }
 ` : ""}`;
 }
@@ -122,8 +122,14 @@ forge/node_modules
 dist
 `;
 
+/** Workspace service stacks have unique Compose resource keys so they can be included together. */
+export const stackResource = (key: string, namespace?: string) => (namespace ? `${namespace}-${key}` : key);
+export const stackNamespace = (compose: string) => /^# Forge workspace service: ([a-z][a-z0-9-]*)$/m.exec(compose)?.[1];
+
 /** compose.yaml: the app and the services it was asked to run, wired together. */
-export function renderCompose({ name, services, version }: { name: string; services: StackService[]; version: string }): string {
+export function renderCompose({ name, services, version, namespace }: { name: string; services: StackService[]; version: string; namespace?: string }): string {
+  const key = (resource: string) => stackResource(resource, namespace);
+  const network = namespace ? `\n    networks: [${key("private")}]` : "";
   const has = (s: StackService) => services.includes(s);
   const proxied = has("caddy");
   const env: string[] = [
@@ -135,26 +141,26 @@ export function renderCompose({ name, services, version }: { name: string; servi
     "OTEL_SERVICE_NAME: ${OTEL_SERVICE_NAME:-}", // this app's name on the dashboard, and in its Redis keys; empty is no name
   ];
   if (proxied) env.push("TRUST_PROXY: \"1\"", "TRUSTED_ORIGINS: https://${DOMAIN}");
-  if (has("postgres")) env.push("DATABASE_URL: postgres://forge:${POSTGRES_PASSWORD}@postgres:5432/forge");
-  if (has("redis")) env.push("REDIS_URL: redis://redis:6379", "REDIS_PREFIX: ${REDIS_PREFIX:-}");
+  if (has("postgres")) env.push(`DATABASE_URL: postgres://forge:\${POSTGRES_PASSWORD}@${key("postgres")}:5432/forge`);
+  if (has("redis")) env.push(`REDIS_URL: redis://${key("redis")}:6379`, "REDIS_PREFIX: ${REDIS_PREFIX:-}");
   if (has("s3"))
-    env.push("S3_ENDPOINT: http://rustfs:9000", "S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT}", "S3_BUCKET: forge", "S3_REGION: us-east-1", "S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY}", "S3_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}");
+    env.push(`S3_ENDPOINT: http://${key("rustfs")}:9000`, "S3_PUBLIC_ENDPOINT: ${S3_PUBLIC_ENDPOINT}", "S3_BUCKET: forge", "S3_REGION: us-east-1", "S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY}", "S3_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}");
 
   // Quoted: the "missing" messages contain ": ", which YAML would take for a new key. Compose still expands ${...} inside quotes.
   const quoted = (e: string) => `      ${e.slice(0, e.indexOf(": "))}: "${e.slice(e.indexOf(": ") + 2).replace(/^"|"$/g, "")}"`;
 
   const deps: string[] = [];
-  if (has("postgres")) deps.push("      postgres:\n        condition: service_healthy");
-  if (has("redis")) deps.push("      redis:\n        condition: service_healthy");
-  if (has("s3")) deps.push("      rustfs-init:\n        condition: service_completed_successfully");
+  if (has("postgres")) deps.push(`      ${key("postgres")}:\n        condition: service_healthy`);
+  if (has("redis")) deps.push(`      ${key("redis")}:\n        condition: service_healthy`);
+  if (has("s3")) deps.push(`      ${key("rustfs-init")}:\n        condition: service_completed_successfully`);
 
   const parts: string[] = [];
-  parts.push(`# The production stack for ${name}. \`archlast-forge up\` builds and starts it; \`archlast-forge down\` stops it.
+  parts.push(`${namespace ? `# Forge workspace service: ${namespace}\n` : ""}# The production stack for ${name}. \`archlast-forge up\` builds and starts it; \`archlast-forge down\` stops it.
 # This file is yours: edit it, and archlast-forge will run what you wrote.
 name: ${name}
 
 services:
-  app:
+  ${key("app")}:
     build:
       context: .
       args:
@@ -164,10 +170,10 @@ services:
 ${proxied ? "" : `    ports:\n      - "\${PORT:-3000}:3000"\n`}    environment:
 ${env.map(quoted).join("\n")}
     volumes:
-      - app-data:/data${deps.length ? `\n    depends_on:\n${deps.join("\n")}` : ""}`);
+      - ${key("app-data")}:/data${network}${deps.length ? `\n    depends_on:\n${deps.join("\n")}` : ""}`);
 
   if (has("postgres"))
-    parts.push(`  postgres:
+    parts.push(`  ${key("postgres")}:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
@@ -175,28 +181,28 @@ ${env.map(quoted).join("\n")}
       POSTGRES_PASSWORD: "\${POSTGRES_PASSWORD:?missing: run \`archlast-forge up\`, which creates .env}"
       POSTGRES_DB: forge
     volumes:
-      - postgres-data:/var/lib/postgresql/data
+      - ${key("postgres-data")}:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U forge -d forge"]
       interval: 3s
       timeout: 3s
-      retries: 20`);
+      retries: 20${network}`);
 
   if (has("redis"))
-    parts.push(`  redis:
+    parts.push(`  ${key("redis")}:
     image: redis:7-alpine
     restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
-      - redis-data:/data
+      - ${key("redis-data")}:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
       timeout: 3s
-      retries: 20`);
+      retries: 20${network}`);
 
   if (has("s3"))
-    parts.push(`  rustfs:
+    parts.push(`  ${key("rustfs")}:
     image: rustfs/rustfs:1.0.4
     restart: unless-stopped
     command: ["/data"]
@@ -206,13 +212,13 @@ ${env.map(quoted).join("\n")}
       # Only the app's pages may upload and download from a browser.
       RUSTFS_CORS_ALLOWED_ORIGINS: "${proxied ? "https://\${DOMAIN:-localhost}" : "\${BETTER_AUTH_URL:-http://localhost:\${PORT:-3000}}"}"
 ${proxied ? "" : `    ports:\n      - "\${S3_PORT:-9000}:9000"   # browsers upload and download here, through presigned URLs\n`}    volumes:
-      - rustfs-data:/data
+      - ${key("rustfs-data")}:/data${network}
 
   # Creates the bucket once, then exits.
-  rustfs-init:
+  ${key("rustfs-init")}:
     image: amazon/aws-cli:2.39.3
     depends_on:
-      - rustfs
+      - ${key("rustfs")}
     restart: "no"
     environment:
       AWS_ACCESS_KEY_ID: \${S3_ACCESS_KEY}
@@ -223,14 +229,14 @@ ${proxied ? "" : `    ports:\n      - "\${S3_PORT:-9000}:9000"   # browsers uplo
       - -c
       - |
         for i in $$(seq 1 60); do
-          out=$$(aws --endpoint-url http://rustfs:9000 s3 mb s3://forge 2>&1) && exit 0
+          out=$$(aws --endpoint-url http://${key("rustfs")}:9000 s3 mb s3://forge 2>&1) && exit 0
           echo "$$out" | grep -q BucketAlready && exit 0
           sleep 1
         done
-        echo "$$out"; exit 1`);
+        echo "$$out"; exit 1${network}`);
 
   if (proxied)
-    parts.push(`  caddy:
+    parts.push(`  ${key("caddy")}:
     image: caddy:2-alpine
     restart: unless-stopped
     ports:
@@ -241,11 +247,11 @@ ${proxied ? "" : `    ports:\n      - "\${S3_PORT:-9000}:9000"   # browsers uplo
       DOMAIN: \${DOMAIN:-localhost}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
+      - ${key("caddy-data")}:/data
+      - ${key("caddy-config")}:/config
     depends_on:
-      - app`);
+      - ${key("app")}${network}`);
 
   const volumes = ["app-data", ...(has("postgres") ? ["postgres-data"] : []), ...(has("redis") ? ["redis-data"] : []), ...(has("s3") ? ["rustfs-data"] : []), ...(proxied ? ["caddy-data", "caddy-config"] : [])];
-  return `${parts.join("\n\n")}\n\nvolumes:\n${volumes.map((v) => `  ${v}:`).join("\n")}\n`;
+  return `${parts.join("\n\n")}\n\nvolumes:\n${volumes.map((v) => `  ${key(v)}:`).join("\n")}\n${namespace ? `\nnetworks:\n  ${key("private")}: {}\n` : ""}`;
 }

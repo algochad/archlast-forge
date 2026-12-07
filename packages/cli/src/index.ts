@@ -62,7 +62,7 @@ ${c.bold("Develop")}
   codegen                 write forge/_generated/ and check what your frontend imports
 
 ${c.bold("Ship")}
-  up                      build the image and start the stack in compose.yaml: the app and its services
+  up                      build and start the stack in compose.yaml (also works at a workspace root)
   down [--volumes]        stop the stack (--volumes also deletes its data)
   logs [service]          follow the logs
   status                  show what is running
@@ -541,6 +541,15 @@ async function appRoot(command: string) {
   return projectRoot(findForgeDir(values.dir));
 }
 
+/** The deployment commands can target the workspace itself or one app. */
+function workspaceStackRoot() {
+  const root = resolve(values.dir ?? process.cwd());
+  if (findWorkspaceRoot(root) !== root) return;
+  if (!existsSync(join(root, "compose.yaml")))
+    fail("This workspace has no root compose.yaml. Run `archlast-forge workspace sync` to regenerate a supported workspace stack, or run this command in apps/<app>.");
+  return root;
+}
+
 const commands: Record<string, () => Promise<unknown>> = {
   dev,
   async mobile() {
@@ -594,6 +603,8 @@ const commands: Record<string, () => Promise<unknown>> = {
     console.log(`  run the whole stack: archlast-forge up\n  or just this image:  archlast-forge start --image ${tag}   (or docker run -p 3000:3000 -v data:/data --env-file .env ${tag})`);
   },
   async up() {
+    const root = workspaceStackRoot();
+    if (root) return stack.upWorkspace(root, { rebuild: values.rebuild });
     const dir = findForgeDir(values.dir);
     const cfg =
       loadProjectConfig(dir) ??
@@ -603,7 +614,7 @@ const commands: Record<string, () => Promise<unknown>> = {
     await stack.up(projectRoot(dir), cfg.services, { rebuild: values.rebuild });
   },
   async down() {
-    await stack.down(projectRoot(findForgeDir(values.dir)), { volumes: values.volumes });
+    await stack.down(workspaceStackRoot() ?? projectRoot(findForgeDir(values.dir)), { volumes: values.volumes });
   },
   async start() {
     const dir = findForgeDir(values.dir);
@@ -639,12 +650,16 @@ const commands: Record<string, () => Promise<unknown>> = {
       if (dockerEngine.isRunning(name)) dockerEngine.docker(["stop", "-t", "15", name], { inherit: true });
   },
   async logs() {
+    const root = workspaceStackRoot();
+    if (root) return stack.logs(root, rest[0]);
     const dir = findForgeDir(values.dir);
     if (await stack.hasStack(projectRoot(dir))) return stack.logs(projectRoot(dir), rest[0]);
     const name = dockerEngine.runningContainer(dir) ?? fail("Nothing is running for this project (`archlast-forge up` starts the stack)");
     await dockerEngine.attach(name, false);
   },
   async status() {
+    const root = workspaceStackRoot();
+    if (root) return stack.status(root);
     const dir = findForgeDir(values.dir);
     if (await stack.hasStack(projectRoot(dir))) return stack.status(projectRoot(dir));
     const name = dockerEngine.containerName(dir);
