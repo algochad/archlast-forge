@@ -385,6 +385,7 @@ async function devBackend(dir: string, cfg?: ProjectConfig) {
         ...(publicDevOrigin && { FORGE_DEV_URL: publicDevOrigin }),
         ...(tunnelDevOrigin && { FORGE_TUNNEL_URL: tunnelDevOrigin }),
         TRUSTED_ORIGINS: env.TRUSTED_ORIGINS ?? "",
+        ...(env.ARCHLAST_WATCH_POLL === "1" && { ARCHLAST_WATCH_POLL: "1" }),
         ...(env.STORAGE_PUBLIC_URL && { STORAGE_PUBLIC_URL: env.STORAGE_PUBLIC_URL }),
       },
       services: devServices(cfg),
